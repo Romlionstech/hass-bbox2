@@ -1,16 +1,20 @@
 """Test the connected-device option and conservative registry cleanup."""
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.bbox.const import DOMAIN
-from custom_components.bbox.switch import _host_mac_part
+from custom_components.bbox.switch import (
+    _async_remove_host_parental_control_switches,
+    _host_mac_part,
+)
 
 from .const import DEVICES, SERIAL_NUMBER
 
@@ -93,28 +97,47 @@ async def test_disable_host_switches(
         assert {
             (e.entity_id, e.unique_id)
             for e in er.async_entries_for_device(
-            entity_registry, box.id, include_disabled_entities=True
-        )
+                entity_registry, box.id, include_disabled_entities=True
+            )
         } == before
         connected = hass.states.get(entity_id("sensor", "devices.hosts.active_count"))
         assert connected.state == "2"
         assert connected.attributes["total_known"] == 3
 
 
-async def test_shared_host_preserved(hass, config_entry, router, entity_registry):
-    """A shared device and its existing switch are not removed."""
+@pytest.mark.parametrize("shared", [True, False])
+async def test_shared_host_preserved(
+    hass, config_entry, router, entity_registry, shared
+):
+    """Keep legacy shared or foreign-owned devices and their switches."""
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
     host = _host_switches(entity_registry, config_entry)[0]
     other = MockConfigEntry(domain="other", data={})
     other.add_to_hass(hass)
     devices = dr.async_get(hass)
-    devices.async_update_device(host.device_id, add_config_entry_id=other.entry_id)
-    hass.config_entries.async_update_entry(
-        config_entry, options={"track_devices": False}
+    device = devices.async_get(host.device_id)
+    assert device is not None
+    owners = {other.entry_id}
+    if shared:
+        owners.add(config_entry.entry_id)
+    # Current HA forbids creating a shared device. Simulate legacy registry
+    # ownership only at the lookup boundary, leaving the real registry intact.
+    guarded = SimpleNamespace(
+        id=device.id,
+        config_entries=owners,
+        via_device_id=device.via_device_id,
+        identifiers=device.identifiers,
+        connections=device.connections,
     )
-    await hass.async_block_till_done()
-    assert await hass.config_entries.async_reload(config_entry.entry_id)
-    await hass.async_block_till_done()
+    lookup = devices.async_get
+
+    def get_device(device_id):
+        return guarded if device_id == device.id else lookup(device_id)
+
+    with patch.object(type(devices), "async_get", side_effect=get_device):
+        _async_remove_host_parental_control_switches(
+            hass, config_entry, config_entry.runtime_data
+        )
     assert entity_registry.async_get(host.entity_id) is not None
-    assert other.entry_id in devices.async_get(host.device_id).config_entries
+    assert devices.async_get(device.id) is not None
