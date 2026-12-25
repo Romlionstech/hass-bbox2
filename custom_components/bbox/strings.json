@@ -23,7 +23,7 @@
       "init": {
         "data": {
           "refresh_rate": "Refresh rate (in seconds)",
-          "track_devices": "Track connected devices (device tracker)"
+          "track_devices": "Track connected devices (trackers and per-device parental control)"
         }
       }
     }

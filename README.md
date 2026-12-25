@@ -45,7 +45,10 @@ Only the routers with Bbox OS are supported:
 This platform offers presence detection by keeping track of the
 devices connected to a [Bbox](http://www.bouygues.fr/) router.
 
-Ability to disable this option by integration options ("Track connected devices"). The Bbox can be configured with its IP address (ex: 192.168.1.254) instead of `mabbox.bytel.fr`; SSL verification is then disabled automatically (this requires `bboxpy` > 1.4.0).
+Disabling "Track connected devices" removes per-host trackers and parental control switches.
+This changes behavior for users who disabled trackers but still used individual parental
+control switches. Router-level controls and LAN statistics remain available.
+Empty host devices may remain in the device registry and can be removed separately. The Bbox can be configured with its IP address (ex: 192.168.1.254) instead of `mabbox.bytel.fr`; SSL verification is then disabled automatically (this requires `bboxpy` > 1.4.0).
 
 ### Notes
 
