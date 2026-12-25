@@ -2,15 +2,19 @@
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Final
 
 from bboxpy.exceptions import BboxException
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import BBoxConfigEntry, BboxDataUpdateCoordinator
+from .const import CONF_TRACK_DEVICES, DEFAULT_TRACK_DEVICES, DOMAIN
 from .entity import BboxDeviceEntity, BboxEntity
 from .helpers import finditem
 
@@ -94,6 +98,61 @@ SWITCHE_DEVICES = BboxSwitchEntityDescription(
 _LOGGER = logging.getLogger(__name__)
 
 
+_MAC_PART_RE = re.compile(r"[0-9A-Fa-f]{2}(?:_[0-9A-Fa-f]{2}){5}")
+
+
+def _host_mac_part(device: dr.DeviceEntry, box_id: str) -> str | None:
+    """Identify a host using both its Bbox identifier and MAC connection."""
+    prefix = f"{box_id}_"
+    parts = [
+        value[len(prefix) :]
+        for domain, value in device.identifiers
+        if domain == DOMAIN and value.startswith(prefix)
+    ]
+    if len(parts) != 1 or not _MAC_PART_RE.fullmatch(parts[0]):
+        return None
+    expected = parts[0].replace("_", ":").lower()
+    macs = {
+        mac.lower()
+        for kind, mac in device.connections
+        if kind == dr.CONNECTION_NETWORK_MAC
+    }
+    return parts[0] if expected in macs else None
+
+
+def _async_remove_host_parental_control_switches(
+    hass: HomeAssistant, entry: BBoxConfigEntry, coordinator: BboxDataUpdateCoordinator
+) -> None:
+    """Remove only positively identified legacy per-host switches."""
+    info = finditem(coordinator.data, "info.device")
+    box_id = info.get("serialnumber") if isinstance(info, dict) else None
+    if not isinstance(box_id, str) or not box_id.strip():
+        return
+    devices = dr.async_get(hass)
+    registry = er.async_get(hass)
+    router = devices.async_get_device_by_identifier((DOMAIN, box_id), entry.entry_id)
+    if router is None or router.via_device_id is not None:
+        return
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if (
+            entity.platform != DOMAIN
+            or entity.domain != "switch"
+            or not entity.device_id
+        ):
+            continue
+        device = devices.async_get(entity.device_id)
+        if (
+            device is None
+            or device.id == router.id
+            or device.config_entries != {entry.entry_id}
+            or device.via_device_id != router.id
+        ):
+            continue
+        mac = _host_mac_part(device, box_id)
+        if mac is not None and entity.unique_id == f"{box_id}_{mac}_parental_control":
+            registry.async_remove(entity.entity_id)
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: BBoxConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -101,11 +160,15 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
 
     devices = coordinator.data.get("devices", {}).get("hosts", {}).get("list", [])
-    entities = [
-        DeviceParentalControlSwitch(coordinator, SWITCHE_DEVICES, device)
-        for device in devices
-        if device.get("macaddress")
-    ]
+    entities: list[SwitchEntity] = []
+    if entry.options.get(CONF_TRACK_DEVICES, DEFAULT_TRACK_DEVICES):
+        entities.extend(
+            DeviceParentalControlSwitch(coordinator, SWITCHE_DEVICES, device)
+            for device in devices
+            if device.get("macaddress")
+        )
+    else:
+        _async_remove_host_parental_control_switches(hass, entry, coordinator)
     entities += [
         BboxSwitch(coordinator, description)
         for description in SWITCH_TYPES
